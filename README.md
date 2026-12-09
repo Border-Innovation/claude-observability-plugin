@@ -105,6 +105,26 @@ it.
 
 Set `CC_LANGFUSE_TC_HEADERS=false` to turn this off.
 
+## Masking sensitive values
+
+The hook can replace listed values, and email addresses, before anything is
+uploaded. Masking runs in memory, twice: on each text before it is truncated
+(so a value cut at the truncation boundary never leaves in part), and on every
+final span attribute at export, through the SDK's `mask_otel_spans`.
+
+- `CC_LANGFUSE_MASK_FILE` names a JSON file of values to mask:
+  `{"version": 1, "entries": [{"value": "...", "token": "«secret»"}]}`.
+  Each value is replaced by its token, raw and JSON-escaped. Values shorter
+  than 4 characters are ignored. Keep the file outside any repository and
+  readable by you only: it holds the values themselves.
+- `CC_LANGFUSE_MASK_EMAILS=true` replaces every email address with `«email»`.
+- A span that was changed carries `masking.applied: true`.
+- **Masking that is configured but cannot run uploads nothing.** If the file
+  is missing, unreadable or malformed, the hook logs why and leaves the
+  session's state untouched, so those turns are sent once the file is fixed.
+  A backfill refuses with exit code 3.
+- Span names are not masked: the SDK cannot change them.
+
 ## Backfilling a past session
 
 The hook can re-upload a finished session from its transcript, for example

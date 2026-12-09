@@ -2,7 +2,7 @@
 # /// script
 # requires-python = ">=3.10"
 # dependencies = [
-#   "langfuse>=4.7,<5",
+#   "langfuse>=4.14,<5",
 # ]
 # ///
 """
@@ -406,6 +406,115 @@ try:
 except Exception:
     LangfuseMedia = None
 
+# ----------------- Value masking -----------------
+# A file of literal values that must never reach Langfuse (credentials, personal
+# data), each replaced by its token before export. Generic: the plugin knows
+# nothing about where the list comes from. Masking happens twice, both in
+# memory: on every text before it is truncated (so a value cut at the
+# truncation boundary is never exported in part), and on every final span
+# attribute at export (`mask_otel_spans`), which also catches metadata and
+# anything assembled outside truncate_text. Span NAMES cannot be patched by
+# the SDK and are not masked.
+MASK_FILE_VAR = "CC_LANGFUSE_MASK_FILE"
+MASK_EMAILS = _opt("CC_LANGFUSE_MASK_EMAILS").lower() == "true"
+EMAIL_TOKEN = "\u00abemail\u00bb"
+EMAIL_MASK_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+MIN_MASK_VALUE_CHARS = 4
+MASKING_APPLIED_ATTRIBUTE = "masking.applied"
+
+
+class MaskUnavailable(Exception):
+    """Masking is configured but cannot run. Nothing may be uploaded."""
+
+
+def _mask_spellings(value: str) -> List[str]:
+    """Every spelling a value takes in a span attribute: raw, and JSON-escaped once or twice
+    (a tool result is JSON inside a JSON payload), with and without ASCII escaping."""
+    out = {value}
+    for ensure_ascii in (False, True):
+        once = json.dumps(value, ensure_ascii=ensure_ascii)[1:-1]
+        out.add(once)
+        out.add(json.dumps(once, ensure_ascii=ensure_ascii)[1:-1])
+    return sorted(out, key=len, reverse=True)
+
+
+class ValueMasker:
+    def __init__(self, entries: List[Tuple[str, str]], mask_emails: bool) -> None:
+        self.token_by_spelling: Dict[str, str] = {}
+        for value, token in sorted(entries, key=lambda e: len(e[0]), reverse=True):
+            for spelling in _mask_spellings(value):
+                self.token_by_spelling.setdefault(spelling, token)
+        keys = sorted(self.token_by_spelling, key=len, reverse=True)
+        self.pattern = re.compile("|".join(re.escape(k) for k in keys)) if keys else None
+        self.mask_emails = mask_emails
+        self.value_count = len({v for v, _ in entries})
+
+    def mask_text(self, text: str) -> str:
+        if not text:
+            return text
+        if self.pattern is not None:
+            text = self.pattern.sub(lambda m: self.token_by_spelling[m.group(0)], text)
+        if self.mask_emails:
+            text = EMAIL_MASK_RE.sub(EMAIL_TOKEN, text)
+        return text
+
+
+# Set once per run by load_value_masker(); read by truncate_text.
+VALUE_MASKER: Optional[ValueMasker] = None
+
+
+def load_value_masker() -> Optional[ValueMasker]:
+    """The configured masker, None when masking is off, MaskUnavailable when it is
+    configured but cannot run. The reason never carries a value."""
+    raw_path = _opt(MASK_FILE_VAR)
+    if not raw_path:
+        return ValueMasker([], True) if MASK_EMAILS else None
+    path = Path(os.path.expandvars(raw_path)).expanduser()
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise MaskUnavailable(f"{MASK_FILE_VAR} names a file that does not exist ({path})")
+    except (OSError, ValueError) as e:
+        raise MaskUnavailable(f"{MASK_FILE_VAR} is unreadable ({path}: {type(e).__name__})")
+    entries = doc.get("entries") if isinstance(doc, dict) else None
+    if not isinstance(entries, list):
+        raise MaskUnavailable(f"{MASK_FILE_VAR} has no entries list ({path})")
+    pairs: List[Tuple[str, str]] = []
+    for i, entry in enumerate(entries):
+        value = entry.get("value") if isinstance(entry, dict) else None
+        token = entry.get("token") if isinstance(entry, dict) else None
+        if not isinstance(value, str) or not isinstance(token, str) or not token:
+            raise MaskUnavailable(f"{MASK_FILE_VAR} entry {i} is not {{value, token}} ({path})")
+        if len(value) >= MIN_MASK_VALUE_CHARS:
+            pairs.append((value, token))
+    return ValueMasker(pairs, MASK_EMAILS)
+
+
+def build_mask_otel_spans(masker: ValueMasker) -> Any:
+    """The SDK's export-stage hook. If it raises, the SDK drops the batch: fail closed."""
+    from langfuse.types import MaskOtelSpansResult, OtelSpanPatch
+
+    def mask_otel_spans(*, params: Any) -> Any:
+        patches: Dict[Any, Any] = {}
+        for identifier, span in params.spans.items():
+            changes: Dict[str, Any] = {}
+            for key, value in span.attributes.items():
+                if isinstance(value, str):
+                    masked = masker.mask_text(value)
+                    if masked != value:
+                        changes[key] = masked
+                elif isinstance(value, (list, tuple)) and value and all(isinstance(v, str) for v in value):
+                    masked_seq = tuple(masker.mask_text(v) for v in value)
+                    if masked_seq != tuple(value):
+                        changes[key] = masked_seq
+            if changes:
+                changes[MASKING_APPLIED_ATTRIBUTE] = True
+                patches[identifier] = OtelSpanPatch(set_attributes=changes)
+        return MaskOtelSpansResult(span_patches=patches)
+
+    return mask_otel_spans
+
+
 def create_langfuse_client(config: LangfuseConfig) -> Optional[Langfuse]:
     # With capture off, stop the SDK from uploading base64 images it finds
     # in span payloads on its own. The SDK reads an empty value as enabled.
@@ -415,10 +524,15 @@ def create_langfuse_client(config: LangfuseConfig) -> Optional[Langfuse]:
     os.environ.setdefault("OTEL_BSP_MAX_QUEUE_SIZE", DEFAULT_OTEL_BSP_MAX_QUEUE_SIZE)
     os.environ.setdefault("LANGFUSE_FLUSH_AT", DEFAULT_LANGFUSE_FLUSH_AT)
     try:
+        extra: Dict[str, Any] = {}
+        # The run's masker (load_value_masker, set before any client is created).
+        if VALUE_MASKER is not None:
+            extra["mask_otel_spans"] = build_mask_otel_spans(VALUE_MASKER)
         return Langfuse(
             public_key=config.public_key,
             secret_key=config.secret_key,
             host=config.host,
+            **extra,
         )
     except Exception as e:
         info(f"Langfuse client creation failed ({type(e).__name__}: {e}); tracing disabled for this turn")
@@ -869,6 +983,9 @@ def extract_text_from_content(content: Any) -> str:
 def truncate_text(s: str, max_chars: int = MAX_CHARS) -> Tuple[str, Dict[str, Any]]:
     if s is None:
         return "", {"truncated": False, "orig_len": 0}
+    if VALUE_MASKER is not None:
+        # Before the cut, so a value straddling the boundary is never exported in part.
+        s = VALUE_MASKER.mask_text(s)
     orig_len = len(s)
     if orig_len <= max_chars:
         return s, {"truncated": False, "orig_len": orig_len}
@@ -4953,6 +5070,12 @@ def run_backfill(argv: List[str]) -> int:
         print("backfill ignores CC_LANGFUSE_TRACE_SEED / parent trace context", file=sys.stderr)
         config.trace_seed = None
         config.parent_trace_id = config.parent_span_id = None
+    global VALUE_MASKER
+    try:
+        VALUE_MASKER = load_value_masker()
+    except MaskUnavailable as e:
+        print(f"refused: value masking unavailable, nothing uploaded: {e}", file=sys.stderr)
+        return 3
     langfuse = create_langfuse_client(config) if config is not None else None
 
     keep_seed_client = langfuse if langfuse is not None else RecordingLangfuse()
@@ -5072,6 +5195,15 @@ def main() -> int:
 
     session_id, transcript_path = hook_context
     flush_deferred_agent_turns = is_session_end_hook_payload(payload)
+
+    # Masking configured but unable to run: upload nothing and leave the session
+    # state untouched, so these turns are sent once the mask file exists.
+    global VALUE_MASKER
+    try:
+        VALUE_MASKER = load_value_masker()
+    except MaskUnavailable as e:
+        info(f"value masking unavailable, nothing uploaded; turns stay pending: {e}")
+        return 0
 
     langfuse = create_langfuse_client(config)
     if langfuse is None:
