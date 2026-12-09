@@ -2,7 +2,6 @@
 exported span attribute; masking that is configured but cannot run uploads nothing."""
 from __future__ import annotations
 
-import io
 import json
 import sys
 import types
