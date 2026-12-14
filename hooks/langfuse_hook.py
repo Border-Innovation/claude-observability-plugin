@@ -420,6 +420,139 @@ MASK_EMAILS = _opt("CC_LANGFUSE_MASK_EMAILS").lower() == "true"
 EMAIL_TOKEN = "\u00abemail\u00bb"
 EMAIL_MASK_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 MIN_MASK_VALUE_CHARS = 4
+
+# ----------------- National identifiers and IBANs -----------------
+# `CC_LANGFUSE_MASK_COUNTRIES=PT` (comma list) masks the national tax ids and phone numbers of those
+# countries, and every IBAN, by SHAPE: no list is needed. A port of a shared personal-data rule kept
+# outside this plugin; that rule's own answers on fixed texts are vendored as
+# tests/fixtures/personal-data-vectors.json and tests/unit/test_personal_masking.py requires this port
+# to reproduce every one. Change the two together.
+#
+# A national digit run counts only beside a field name that says what it is (a JSON key, an XML
+# element or attribute, key=value, key: value): a bare 9-digit run is an id or a timestamp far more
+# often than a person. An international phone (+351 …) needs no field, and neither does an IBAN,
+# which must pass ISO 13616 mod-97.
+MASK_COUNTRIES = [c.strip().upper() for c in _opt("CC_LANGFUSE_MASK_COUNTRIES").split(",") if c.strip()]
+TAX_ID_TOKEN = "«tax-id»"
+PHONE_TOKEN = "«phone»"
+IBAN_TOKEN = "«iban»"
+
+_NIF_PREFIX = re.compile(r"^(?:[1235689]|45|7[0124579])")
+
+
+def _nif_valid(d: str) -> bool:
+    if not re.fullmatch(r"\d{9}", d, re.ASCII) or not _NIF_PREFIX.match(d):
+        return False
+    total = sum(int(d[i]) * (9 - i) for i in range(8))
+    r = total % 11
+    return (0 if r < 2 else 11 - r) == int(d[8])
+
+
+def _iban_valid(s: str) -> bool:
+    mod = 0
+    for ch in s[4:] + s[:4]:
+        for c in (str(ord(ch) - 55) if "A" <= ch <= "Z" else ch):
+            mod = (mod * 10 + int(c)) % 97
+    return mod == 1
+
+
+@dataclass(frozen=True)
+class _CountryPreset:
+    phone_leaf: "re.Pattern[str]"
+    intl_phone: "re.Pattern[str]"
+    phone_shape: "re.Pattern[str]"
+    calling_code: str
+    calling_code_leaf: "re.Pattern[str]"
+    tax_leaf: "re.Pattern[str]"
+    tax_valid: Any
+
+
+COUNTRY_PRESETS: Dict[str, _CountryPreset] = {
+    "PT": _CountryPreset(
+        phone_leaf=re.compile(r"(tel|phone|msisdn|mobile|movel|telemovel|contact|contacto|sms)", re.I),
+        intl_phone=re.compile(r"(?:\+|00)351[\s-]?\d{9}(?!\d)", re.ASCII),
+        phone_shape=re.compile(r"(?:9[1236]\d{7}|2\d{8})", re.ASCII),
+        calling_code="351",
+        calling_code_leaf=re.compile(r"msisdn\Z", re.I),
+        tax_leaf=re.compile(r"(nif|nipc|vat|contribuinte|taxid|fiscal)", re.I),
+        tax_valid=_nif_valid,
+    ),
+}
+
+_Q = r"""\\*["']"""
+_KEY_BEFORE = re.compile(
+    "|".join(
+        [
+            rf"{_Q}([A-Za-z_][\w.-]*){_Q}\s*:\s*(?:{_Q})?\Z",  # JSON
+            r"<(?:[\w.-]+:)?([A-Za-z_][\w.-]*)(?:\s[^<>]*)?>\s*\Z",  # XML element
+            rf"\b([A-Za-z_][\w.-]*)\s*=\s*(?:{_Q})?\Z",  # attribute / key=value / SQL bind
+            rf"\b([A-Za-z_][\w.-]*)\s*(?::|=>)\s*(?:{_Q})?\Z",  # YAML / named bind
+        ]
+    ),
+    re.ASCII,
+)
+_KEY_WINDOW = 80
+_IBAN_CANDIDATE = re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}\d{2}[A-Z0-9]{11,30}(?![A-Za-z0-9])", re.ASCII)
+_DIGITS_CANDIDATE = re.compile(r"(?<![\d.\-/A-Za-z_])\d{9}(?![\d.\-:A-Za-z_])", re.ASCII)
+
+
+def _key_before(text: str, index: int) -> Optional[str]:
+    m = _KEY_BEFORE.search(text[max(0, index - _KEY_WINDOW):index])
+    return next((g for g in m.groups() if g), None) if m else None
+
+
+def national_spans(text: str, countries: List[str]) -> List[Tuple[int, int, str]]:
+    """(start, end, token) of every tax id, phone and IBAN in `text`, non-overlapping, in order."""
+    spans: List[Tuple[int, int, str]] = []
+    for m in _IBAN_CANDIDATE.finditer(text):
+        if _iban_valid(m.group(0)):
+            spans.append((m.start(), m.end(), IBAN_TOKEN))
+    presets = [COUNTRY_PRESETS[c] for c in countries]
+    for p in presets:
+        for m in p.intl_phone.finditer(text):
+            spans.append((m.start(), m.end(), PHONE_TOKEN))
+    if presets:
+        for m in _DIGITS_CANDIDATE.finditer(text):
+            key = _key_before(text, m.start())
+            if not key:
+                continue
+            d = m.group(0)
+            for p in presets:
+                if p.tax_leaf.search(key) and p.tax_valid(d):
+                    spans.append((m.start(), m.end(), TAX_ID_TOKEN))
+                    break
+                if p.phone_leaf.search(key) and p.phone_shape.fullmatch(d):
+                    spans.append((m.start(), m.end(), PHONE_TOKEN))
+                    break
+        for p in presets:
+            glued = re.compile(rf"(?<![\d.\-/A-Za-z_]){p.calling_code}(\d+)(?![\d.\-:A-Za-z_])", re.ASCII)
+            for m in glued.finditer(text):
+                if not p.phone_shape.fullmatch(m.group(1)):
+                    continue
+                key = _key_before(text, m.start())
+                if key and p.calling_code_leaf.search(key):
+                    spans.append((m.start(), m.end(), PHONE_TOKEN))
+    spans.sort(key=lambda s: (s[0], -(s[1] - s[0])))
+    out: List[Tuple[int, int, str]] = []
+    for s in spans:
+        if not out or s[0] >= out[-1][1]:
+            out.append(s)
+    return out
+
+
+def mask_national(text: str, countries: List[str]) -> str:
+    spans = national_spans(text, countries)
+    if not spans:
+        return text
+    parts: List[str] = []
+    at = 0
+    for start, end, token in spans:
+        parts.append(text[at:start])
+        parts.append(token)
+        at = end
+    parts.append(text[at:])
+    return "".join(parts)
+
 MASKING_APPLIED_ATTRIBUTE = "masking.applied"
 
 
@@ -439,7 +572,7 @@ def _mask_spellings(value: str) -> List[str]:
 
 
 class ValueMasker:
-    def __init__(self, entries: List[Tuple[str, str]], mask_emails: bool) -> None:
+    def __init__(self, entries: List[Tuple[str, str]], mask_emails: bool, countries: Optional[List[str]] = None) -> None:
         self.token_by_spelling: Dict[str, str] = {}
         for value, token in sorted(entries, key=lambda e: len(e[0]), reverse=True):
             for spelling in _mask_spellings(value):
@@ -447,6 +580,10 @@ class ValueMasker:
         keys = sorted(self.token_by_spelling, key=len, reverse=True)
         self.pattern = re.compile("|".join(re.escape(k) for k in keys)) if keys else None
         self.mask_emails = mask_emails
+        self.countries = list(countries or [])
+        unknown = [c for c in self.countries if c not in COUNTRY_PRESETS]
+        if unknown:
+            raise MaskUnavailable(f"CC_LANGFUSE_MASK_COUNTRIES names a country with no rules ({', '.join(unknown)})")
         self.value_count = len({v for v, _ in entries})
 
     def mask_text(self, text: str) -> str:
@@ -456,6 +593,8 @@ class ValueMasker:
             text = self.pattern.sub(lambda m: self.token_by_spelling[m.group(0)], text)
         if self.mask_emails:
             text = EMAIL_MASK_RE.sub(EMAIL_TOKEN, text)
+        if self.countries:
+            text = mask_national(text, self.countries)
         return text
 
 
@@ -468,7 +607,7 @@ def load_value_masker() -> Optional[ValueMasker]:
     configured but cannot run. The reason never carries a value."""
     raw_path = _opt(MASK_FILE_VAR)
     if not raw_path:
-        return ValueMasker([], True) if MASK_EMAILS else None
+        return ValueMasker([], MASK_EMAILS, MASK_COUNTRIES) if (MASK_EMAILS or MASK_COUNTRIES) else None
     path = Path(os.path.expandvars(raw_path)).expanduser()
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
@@ -487,7 +626,7 @@ def load_value_masker() -> Optional[ValueMasker]:
             raise MaskUnavailable(f"{MASK_FILE_VAR} entry {i} is not {{value, token}} ({path})")
         if len(value) >= MIN_MASK_VALUE_CHARS:
             pairs.append((value, token))
-    return ValueMasker(pairs, MASK_EMAILS)
+    return ValueMasker(pairs, MASK_EMAILS, MASK_COUNTRIES)
 
 
 def build_mask_otel_spans(masker: ValueMasker) -> Any:
