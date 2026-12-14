@@ -107,8 +107,8 @@ Set `CC_LANGFUSE_TC_HEADERS=false` to turn this off.
 
 ## Masking sensitive values
 
-The hook can replace listed values, and email addresses, before anything is
-uploaded. Masking runs in memory, twice: on each text before it is truncated
+The hook can replace listed values, email addresses and national identifiers
+before anything is uploaded. Masking runs in memory, twice: on each text before it is truncated
 (so a value cut at the truncation boundary never leaves in part), and on every
 final span attribute at export, through the SDK's `mask_otel_spans`.
 
@@ -118,6 +118,14 @@ final span attribute at export, through the SDK's `mask_otel_spans`.
   than 4 characters are ignored. Keep the file outside any repository and
   readable by you only: it holds the values themselves.
 - `CC_LANGFUSE_MASK_EMAILS=true` replaces every email address with `«email»`.
+- `CC_LANGFUSE_MASK_COUNTRIES=PT` (comma list) masks national tax ids and
+  phone numbers of those countries, and every IBAN, by shape: `«tax-id»`,
+  `«phone»`, `«iban»`. A 9-digit run counts only beside a field that names it
+  (`"nif": …`, `<msisdn>…`, `contacto: …`) and only if it passes the country's
+  checks; an international phone (`+351 …`) and a valid IBAN need no field.
+  A country with no rules here stops uploads. Only `PT` has rules today.
+  `tests/fixtures/personal-data-vectors.json` holds the reference answers
+  this port must reproduce.
 - A span that was changed carries `masking.applied: true`.
 - **Masking that is configured but cannot run uploads nothing.** If the file
   is missing, unreadable or malformed, the hook logs why and leaves the

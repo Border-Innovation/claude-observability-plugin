@@ -1,0 +1,122 @@
+{
+  "countries": [
+    "PT"
+  ],
+  "cases": [
+    {
+      "why": "a tax id beside a JSON key naming it",
+      "text": "{\"nif\":\"123456789\",\"name\":\"x\"}",
+      "masked": "{\"nif\":\"«tax-id»\",\"name\":\"x\"}"
+    },
+    {
+      "why": "a tax id as a JSON number",
+      "text": "{\"vatNumber\":123456789}",
+      "masked": "{\"vatNumber\":«tax-id»}"
+    },
+    {
+      "why": "a failing check digit is not a tax id",
+      "text": "{\"nif\":\"123456780\"}",
+      "masked": "{\"nif\":\"123456780\"}"
+    },
+    {
+      "why": "a bare 9-digit run with no field is not personal",
+      "text": "order 123456789 shipped",
+      "masked": "order 123456789 shipped"
+    },
+    {
+      "why": "a tax id under a field that does not name one",
+      "text": "{\"orderId\":\"123456789\"}",
+      "masked": "{\"orderId\":\"123456789\"}"
+    },
+    {
+      "why": "a mobile beside a phone field",
+      "text": "{\"msisdn\":\"912345678\"}",
+      "masked": "{\"msisdn\":\"«phone»\"}"
+    },
+    {
+      "why": "a fixed line beside a contact field",
+      "text": "{\"contactNumber\":\"212345678\"}",
+      "masked": "{\"contactNumber\":\"«phone»\"}"
+    },
+    {
+      "why": "a phone needs a phone shape",
+      "text": "{\"msisdn\":\"812345678\"}",
+      "masked": "{\"msisdn\":\"812345678\"}"
+    },
+    {
+      "why": "escaped JSON inside a JSON string",
+      "text": "\"{\\\"contactMobile\\\":\\\"912345678\\\",\\\"nif\\\":\\\"123456789\\\"}\"",
+      "masked": "\"{\\\"contactMobile\\\":\\\"«phone»\\\",\\\"nif\\\":\\\"«tax-id»\\\"}\""
+    },
+    {
+      "why": "doubly escaped JSON",
+      "text": "{\\\\\"nif\\\\\":\\\\\"123456789\\\\\"}",
+      "masked": "{\\\\\"nif\\\\\":\\\\\"«tax-id»\\\\\"}"
+    },
+    {
+      "why": "an XML element with a namespace",
+      "text": "<ns:nif>123456789</ns:nif><ns:id>123456789</ns:id>",
+      "masked": "<ns:nif>«tax-id»</ns:nif><ns:id>123456789</ns:id>"
+    },
+    {
+      "why": "an XML attribute",
+      "text": "<customer nif=\"123456789\" id=\"123456789\"/>",
+      "masked": "<customer nif=\"«tax-id»\" id=\"123456789\"/>"
+    },
+    {
+      "why": "a key=value bind",
+      "text": "I_MSISDN=912345678 I_ID=912345678",
+      "masked": "I_MSISDN=«phone» I_ID=912345678"
+    },
+    {
+      "why": "a YAML pair",
+      "text": "contacto: 912345678\nref: 912345678",
+      "masked": "contacto: «phone»\nref: 912345678"
+    },
+    {
+      "why": "an international phone needs no field",
+      "text": "call +351 912345678 or 00351912345678 or +351-912345678",
+      "masked": "call «phone» or «phone» or «phone»"
+    },
+    {
+      "why": "a calling-code number beside a field ending in MSISDN",
+      "text": "{\"I_USERMSISDN\":\"351912345678\"}",
+      "masked": "{\"I_USERMSISDN\":\"«phone»\"}"
+    },
+    {
+      "why": "the same beside any other field is not a phone",
+      "text": "{\"accessId\":\"351912345678\",\"value\":\"351912345678\"}",
+      "masked": "{\"accessId\":\"351912345678\",\"value\":\"351912345678\"}"
+    },
+    {
+      "why": "a calling-code number as an id tail is not a phone",
+      "text": "{\"I_USERMSISDN\":\"TC-MINT-MSISDN-351912345678\"}",
+      "masked": "{\"I_USERMSISDN\":\"TC-MINT-MSISDN-351912345678\"}"
+    },
+    {
+      "why": "a digit run inside a longer number, a decimal or a path",
+      "text": "{\"nif\":\"9123456789\",\"x\":\"123456789.5\",\"p\":\"/a/123456789/b\"}",
+      "masked": "{\"nif\":\"9123456789\",\"x\":\"123456789.5\",\"p\":\"/a/123456789/b\"}"
+    },
+    {
+      "why": "a valid IBAN needs no field",
+      "text": "iban PT59000000001234567891234 end",
+      "masked": "iban «iban» end"
+    },
+    {
+      "why": "an IBAN with a wrong check is not one",
+      "text": "iban PT69000000001234567891234 end",
+      "masked": "iban PT69000000001234567891234 end"
+    },
+    {
+      "why": "a key that starts further back than the 80-character window is not read whole",
+      "text": "{\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxnif\":\"123456789\"}",
+      "masked": "{\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxnif\":\"123456789\"}"
+    },
+    {
+      "why": "the same key inside the window is read",
+      "text": "{\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxnif\":\"123456789\"}",
+      "masked": "{\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxnif\":\"«tax-id»\"}"
+    }
+  ]
+}
