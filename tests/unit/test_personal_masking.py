@@ -30,6 +30,15 @@ def test_the_vectors_exercise_both_outcomes() -> None:
     assert sum(c["masked"] == c["text"] for c in cases) >= 5
 
 
+def test_separators_are_javascripts_whitespace_exactly(hook_module: Any) -> None:
+    # The shared rule is JavaScript: U+FEFF is whitespace there, U+0085 is not. Python's own Unicode
+    # `\s` has it the other way round, so the port spells the set out.
+    assert hook_module.mask_national("msisdn:\ufeff912345678", ["PT"]) == "msisdn:\ufeff«phone»"
+    assert hook_module.mask_national("msisdn:\x85912345678", ["PT"]) == "msisdn:\x85912345678"
+    # Digits are ASCII only: Arabic-Indic digits are not a phone.
+    assert hook_module.mask_national("msisdn: \u0669\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668", ["PT"]).endswith("\u0668")
+
+
 def test_no_country_masks_no_national_digits(hook_module: Any) -> None:
     text = next(c["text"] for c in vectors() if "«tax-id»" in c["masked"])
     assert hook_module.mask_national(text, []) == text

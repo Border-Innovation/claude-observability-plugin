@@ -110,13 +110,83 @@
     },
     {
       "why": "a key that starts further back than the 80-character window is not read whole",
-      "text": "{\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxnif\":\"123456789\"}",
-      "masked": "{\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxnif\":\"123456789\"}"
+      "text": "{\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx_nif\":\"123456789\"}",
+      "masked": "{\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx_nif\":\"123456789\"}"
     },
     {
       "why": "the same key inside the window is read",
-      "text": "{\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxnif\":\"123456789\"}",
-      "masked": "{\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxnif\":\"«tax-id»\"}"
+      "text": "{\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx_nif\":\"123456789\"}",
+      "masked": "{\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx_nif\":\"«tax-id»\"}"
+    },
+    {
+      "why": "a key whose camelCase, snake_case or dotted component names the field",
+      "text": "{\"customerNif\":\"123456789\",\"contact_phone\":\"912345678\",\"c.nif\":\"123456789\",\"taxId\":\"123456789\"}",
+      "masked": "{\"customerNif\":\"«tax-id»\",\"contact_phone\":\"«phone»\",\"c.nif\":\"«tax-id»\",\"taxId\":\"«tax-id»\"}"
+    },
+    {
+      "why": "an ALL-CAPS component may hold the word anywhere (it has no boundary to split on)",
+      "text": "{\"I_USERMSISDN\":\"912345678\",\"CUSTOMERNIF\":\"123456789\"}",
+      "masked": "{\"I_USERMSISDN\":\"«phone»\",\"CUSTOMERNIF\":\"«tax-id»\"}"
+    },
+    {
+      "why": "a word inside an ordinary camelCase component does not name the field",
+      "text": "{\"activationId\":\"123456789\",\"unifiedOrderId\":\"123456789\",\"hotelBookingId\":\"212345678\",\"syntaxId\":\"123456789\"}",
+      "masked": "{\"activationId\":\"123456789\",\"unifiedOrderId\":\"123456789\",\"hotelBookingId\":\"212345678\",\"syntaxId\":\"123456789\"}"
+    },
+    {
+      "why": "a calling-code number beside a field whose last component is not MSISDN is not a phone",
+      "text": "{\"msisdnList\":\"351912345678\"}",
+      "masked": "{\"msisdnList\":\"351912345678\"}"
+    },
+    {
+      "why": "a national number grouped three by three beside its field",
+      "text": "{\"msisdn\":\"912 345 678\",\"nif\":\"123 456 789\",\"orderId\":\"912 345 678\"}",
+      "masked": "{\"msisdn\":\"«phone»\",\"nif\":\"«tax-id»\",\"orderId\":\"912 345 678\"}"
+    },
+    {
+      "why": "an international phone grouped three by three",
+      "text": "call +351 912 345 678 or 00351-912-345-678",
+      "masked": "call «phone» or «phone»"
+    },
+    {
+      "why": "a no-break, narrow no-break, thin or ideographic space after +351",
+      "text": "a +351 912345678 b +351 912345678 c +351 912 345 678 d +351　912345678",
+      "masked": "a «phone» b «phone» c «phone» d «phone»"
+    },
+    {
+      "why": "a no-break, thin or ideographic space after a key",
+      "text": "msisdn: 912345678\nnif:　123456789\n{\"nif\": \"123456789\"}",
+      "masked": "msisdn: «phone»\nnif:　«tax-id»\n{\"nif\": \"«tax-id»\"}"
+    },
+    {
+      "why": "an IBAN in its printed groups of four",
+      "text": "iban PT59 0000 0000 1234 5678 9123 4 end",
+      "masked": "iban «iban» end"
+    },
+    {
+      "why": "an IBAN grouped with no-break spaces",
+      "text": "iban PT59 0000 0000 1234 5678 9123 4.",
+      "masked": "iban «iban»."
+    },
+    {
+      "why": "a grouped IBAN followed by a word of four capitals",
+      "text": "pay PT59 0000 0000 1234 5678 9123 4 DONE",
+      "masked": "pay «iban» DONE"
+    },
+    {
+      "why": "a grouped IBAN with a wrong check is not one",
+      "text": "iban PT69 0000 0000 1234 5678 9123 4 end",
+      "masked": "iban PT69 0000 0000 1234 5678 9123 4 end"
+    },
+    {
+      "why": "an IBAN with zero-padded bank and branch codes is still masked",
+      "text": "iban PT88000700000012345678901 end",
+      "masked": "iban «iban» end"
+    },
+    {
+      "why": "a grouped digit run that is not 3-3-3 is not a national number",
+      "text": "{\"msisdn\":\"91 234 56 78\"}",
+      "masked": "{\"msisdn\":\"91 234 56 78\"}"
     }
   ]
 }

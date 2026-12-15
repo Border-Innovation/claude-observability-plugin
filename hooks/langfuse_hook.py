@@ -429,9 +429,13 @@ MIN_MASK_VALUE_CHARS = 4
 # to reproduce every one. Change the two together.
 #
 # A national digit run counts only beside a field name that says what it is (a JSON key, an XML
-# element or attribute, key=value, key: value): a bare 9-digit run is an id or a timestamp far more
-# often than a person. An international phone (+351 …) needs no field, and neither does an IBAN,
-# which must pass ISO 13616 mod-97.
+# element or attribute, key=value, key: value) — and the field name says so by one of its COMPONENTS
+# (camelCase, snake_case, dotted), never by a substring: `activationId` holds "vat" and names no tax
+# id. A bare 9-digit run is an id or a timestamp far more often than a person. A national number
+# counts whole or grouped three by three (`912 345 678`). An international phone (+351 …, compact or
+# grouped) needs no field, and neither does an IBAN, compact or printed in groups of four, which must
+# pass ISO 13616 mod-97. Every separator is any horizontal Unicode space: a no-break or thin space
+# copied from a document is still one. Digits are ASCII [0-9] only.
 MASK_COUNTRIES = [c.strip().upper() for c in _opt("CC_LANGFUSE_MASK_COUNTRIES").split(",") if c.strip()]
 TAX_ID_TOKEN = "«tax-id»"
 PHONE_TOKEN = "«phone»"
@@ -456,25 +460,76 @@ def _iban_valid(s: str) -> bool:
     return mod == 1
 
 
+# JavaScript's `\s`, exactly: the shared rule is JavaScript, and Python's own Unicode `\s` differs at
+# the edges (it takes \x1c-\x1f and \x85, and not U+FEFF). `_HWS` is the same set without CR and LF.
+_WS_CHARS = "\t\x0b\x0c \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+_WS = f"[\n\r{_WS_CHARS}]"
+_HWS = f"[{_WS_CHARS}]"
+_W = "[A-Za-z0-9_]"
+_B = "(?<![A-Za-z0-9_])"
+
+_COMPONENT_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
+
+
+def _field_components(key: str) -> List[Tuple[str, bool]]:
+    """(lower-cased text, was ALL-CAPS) for each component of a field name."""
+    out: List[Tuple[str, bool]] = []
+    for part in re.split(r"[^A-Za-z0-9]+", key):
+        for c in _COMPONENT_RE.findall(part):
+            out.append((c.lower(), len(c) > 1 and c.isalpha() and c.isupper()))
+    return out
+
+
+class _ComponentLeaf:
+    """A component starting with one of `words`, or two adjacent components spelling one. An
+    ALL-CAPS component has no boundary to split on, so there a word counts anywhere inside it."""
+
+    def __init__(self, words: List[str]) -> None:
+        self.words = [w.lower() for w in words]
+
+    def search(self, key: str) -> bool:
+        cs = _field_components(key)
+        for i, (text, upper) in enumerate(cs):
+            if any((w in text) if upper else text.startswith(w) for w in self.words):
+                return True
+            if i + 1 < len(cs) and (text + cs[i + 1][0]) in self.words:
+                return True
+        return False
+
+
+class _LastComponentLeaf:
+    """The LAST component is `word` (an ALL-CAPS one may end in it)."""
+
+    def __init__(self, word: str) -> None:
+        self.word = word.lower()
+
+    def search(self, key: str) -> bool:
+        cs = _field_components(key)
+        if not cs:
+            return False
+        text, upper = cs[-1]
+        return text.endswith(self.word) if upper else text == self.word
+
+
 @dataclass(frozen=True)
 class _CountryPreset:
-    phone_leaf: "re.Pattern[str]"
+    phone_leaf: Any
     intl_phone: "re.Pattern[str]"
     phone_shape: "re.Pattern[str]"
     calling_code: str
-    calling_code_leaf: "re.Pattern[str]"
-    tax_leaf: "re.Pattern[str]"
+    calling_code_leaf: Any
+    tax_leaf: Any
     tax_valid: Any
 
 
 COUNTRY_PRESETS: Dict[str, _CountryPreset] = {
     "PT": _CountryPreset(
-        phone_leaf=re.compile(r"(tel|phone|msisdn|mobile|movel|telemovel|contact|contacto|sms)", re.I),
-        intl_phone=re.compile(r"(?:\+|00)351[\s-]?\d{9}(?!\d)", re.ASCII),
-        phone_shape=re.compile(r"(?:9[1236]\d{7}|2\d{8})", re.ASCII),
+        phone_leaf=_ComponentLeaf(["tel", "phone", "msisdn", "mobile", "movel", "telemovel", "contact", "contacto", "sms"]),
+        intl_phone=re.compile(rf"(?:\+|00)351(?:(?:{_WS}|-)?[0-9]{{9}}|(?:{_HWS}|-)?[0-9]{{3}}(?:{_HWS}|-)[0-9]{{3}}(?:{_HWS}|-)[0-9]{{3}})(?![0-9])"),
+        phone_shape=re.compile(r"(?:9[1236][0-9]{7}|2[0-9]{8})"),
         calling_code="351",
-        calling_code_leaf=re.compile(r"msisdn\Z", re.I),
-        tax_leaf=re.compile(r"(nif|nipc|vat|contribuinte|taxid|fiscal)", re.I),
+        calling_code_leaf=_LastComponentLeaf("msisdn"),
+        tax_leaf=_ComponentLeaf(["nif", "nipc", "vat", "contribuinte", "taxid", "fiscal"]),
         tax_valid=_nif_valid,
     ),
 }
@@ -483,17 +538,29 @@ _Q = r"""\\*["']"""
 _KEY_BEFORE = re.compile(
     "|".join(
         [
-            rf"{_Q}([A-Za-z_][\w.-]*){_Q}\s*:\s*(?:{_Q})?\Z",  # JSON
-            r"<(?:[\w.-]+:)?([A-Za-z_][\w.-]*)(?:\s[^<>]*)?>\s*\Z",  # XML element
-            rf"\b([A-Za-z_][\w.-]*)\s*=\s*(?:{_Q})?\Z",  # attribute / key=value / SQL bind
-            rf"\b([A-Za-z_][\w.-]*)\s*(?::|=>)\s*(?:{_Q})?\Z",  # YAML / named bind
+            rf"{_Q}([A-Za-z_][A-Za-z0-9_.-]*){_Q}{_WS}*:{_WS}*(?:{_Q})?\Z",  # JSON
+            rf"<(?:[A-Za-z0-9_.-]+:)?([A-Za-z_][A-Za-z0-9_.-]*)(?:{_WS}[^<>]*)?>{_WS}*\Z",  # XML element
+            rf"{_B}([A-Za-z_][A-Za-z0-9_.-]*){_WS}*={_WS}*(?:{_Q})?\Z",  # attribute / key=value / SQL bind
+            rf"{_B}([A-Za-z_][A-Za-z0-9_.-]*){_WS}*(?::|=>){_WS}*(?:{_Q})?\Z",  # YAML / named bind
         ]
     ),
-    re.ASCII,
+    # `_WS` takes a no-break, thin or ideographic space after a key, as the shared rule's `\s` does.
 )
 _KEY_WINDOW = 80
-_IBAN_CANDIDATE = re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}\d{2}[A-Z0-9]{11,30}(?![A-Za-z0-9])", re.ASCII)
-_DIGITS_CANDIDATE = re.compile(r"(?<![\d.\-/A-Za-z_])\d{9}(?![\d.\-:A-Za-z_])", re.ASCII)
+_IBAN_CANDIDATE = re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}(?![A-Za-z0-9])")
+# The printed form: groups of four split by one horizontal space. The match may run on into a following
+# word of four capitals, so `_grouped_iban_at` tries each group boundary, longest first.
+_IBAN_GROUPED_CANDIDATE = re.compile(rf"(?<![A-Za-z0-9])[A-Z]{{2}}[0-9]{{2}}(?:{_HWS}[A-Z0-9]{{4}}){{2,8}}(?:{_HWS}[A-Z0-9]{{1,3}})?(?![A-Za-z0-9])")
+_DIGITS_CANDIDATE = re.compile(rf"(?<![0-9.\-/A-Za-z_])(?:[0-9]{{9}}|[0-9]{{3}}{_HWS}[0-9]{{3}}{_HWS}[0-9]{{3}})(?![0-9.\-:A-Za-z_])")
+
+
+def _grouped_iban_at(match: str) -> Optional[str]:
+    ends = [i for i in range(1, len(match)) if re.fullmatch(_WS, match[i])] + [len(match)]
+    for end in reversed(ends):
+        compact = re.sub(_WS, "", match[:end])
+        if 15 <= len(compact) <= 34 and _iban_valid(compact):
+            return match[:end]
+    return None
 
 
 def _key_before(text: str, index: int) -> Optional[str]:
@@ -507,6 +574,10 @@ def national_spans(text: str, countries: List[str]) -> List[Tuple[int, int, str]
     for m in _IBAN_CANDIDATE.finditer(text):
         if _iban_valid(m.group(0)):
             spans.append((m.start(), m.end(), IBAN_TOKEN))
+    for m in _IBAN_GROUPED_CANDIDATE.finditer(text):
+        iban = _grouped_iban_at(m.group(0))
+        if iban:
+            spans.append((m.start(), m.start() + len(iban), IBAN_TOKEN))
     presets = [COUNTRY_PRESETS[c] for c in countries]
     for p in presets:
         for m in p.intl_phone.finditer(text):
@@ -516,7 +587,7 @@ def national_spans(text: str, countries: List[str]) -> List[Tuple[int, int, str]
             key = _key_before(text, m.start())
             if not key:
                 continue
-            d = m.group(0)
+            d = re.sub(r"[^0-9]", "", m.group(0))
             for p in presets:
                 if p.tax_leaf.search(key) and p.tax_valid(d):
                     spans.append((m.start(), m.end(), TAX_ID_TOKEN))
@@ -525,7 +596,7 @@ def national_spans(text: str, countries: List[str]) -> List[Tuple[int, int, str]
                     spans.append((m.start(), m.end(), PHONE_TOKEN))
                     break
         for p in presets:
-            glued = re.compile(rf"(?<![\d.\-/A-Za-z_]){p.calling_code}(\d+)(?![\d.\-:A-Za-z_])", re.ASCII)
+            glued = re.compile(rf"(?<![0-9.\-/A-Za-z_]){p.calling_code}([0-9]+)(?![0-9.\-:A-Za-z_])")
             for m in glued.finditer(text):
                 if not p.phone_shape.fullmatch(m.group(1)):
                     continue
