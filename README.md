@@ -120,9 +120,13 @@ final span attribute at export, through the SDK's `mask_otel_spans`.
 - `CC_LANGFUSE_MASK_EMAILS=true` replaces every email address with `«email»`.
 - `CC_LANGFUSE_MASK_COUNTRIES=PT` (comma list) masks national tax ids and
   phone numbers of those countries, and every IBAN, by shape: `«tax-id»`,
-  `«phone»`, `«iban»`. A 9-digit run counts only beside a field that names it
-  (`"nif": …`, `<msisdn>…`, `contacto: …`) and only if it passes the country's
-  checks; an international phone (`+351 …`) and a valid IBAN need no field.
+  `«phone»`, `«iban»`. A 9-digit run, whole or grouped three by three, counts
+  only beside a field that names it (`"nif": …`, `<msisdn>…`, `contacto: …`)
+  by one of its camelCase/snake_case components, never a substring
+  (`activationId` is not a tax-id field), and only if it passes the country's
+  checks; an international phone (`+351 …`, compact or grouped) and a valid
+  IBAN (compact or printed in groups of four) need no field. Any horizontal
+  Unicode space (no-break, thin, ideographic) separates.
   A country with no rules here stops uploads. Only `PT` has rules today.
   `tests/fixtures/personal-data-vectors.json` holds the reference answers
   this port must reproduce.

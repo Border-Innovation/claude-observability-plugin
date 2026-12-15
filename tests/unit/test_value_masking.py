@@ -74,6 +74,9 @@ def load(hook_module: Any, monkeypatch: pytest.MonkeyPatch, path: Optional[Path]
     else:
         monkeypatch.setenv(hook_module.MASK_FILE_VAR, str(path))
     monkeypatch.setattr(hook_module, "MASK_EMAILS", emails)
+    # The national-id masking is its own switch, read from the environment at import: a session that
+    # sets CC_LANGFUSE_MASK_COUNTRIES would otherwise turn masking on under every case here.
+    monkeypatch.setattr(hook_module, "MASK_COUNTRIES", [])
     return hook_module.load_value_masker()
 
 
