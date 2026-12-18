@@ -177,3 +177,32 @@ def test_an_exception_in_masking_reaches_the_sdk_which_drops_the_batch(hook_modu
 
     with pytest.raises(RuntimeError):
         hook_module.build_mask_otel_spans(masker)(params=FakeParams(Boom()))  # type: ignore[arg-type]
+
+
+# ── the status message ────────────────────────────────────────────────────────────────────────
+# The SDK sends an ERROR observation's status message twice: as an attribute, which the export
+# hook masks, and as the OpenTelemetry span status description, which no export hook can reach.
+# So the message is masked where it is built.
+
+def test_a_failed_tool_calls_status_message_is_masked(hook_module: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    masker = load(hook_module, monkeypatch, write_mask_file(tmp_path, entries()), emails=True)
+    monkeypatch.setattr(hook_module, "VALUE_MASKER", masker)
+    entry = {"is_error": True, "content": [{"type": "text", "text": f"login failed for {LISTED_EMAIL} with {SECRET}; mail {EMAIL}"}]}
+    level, message = hook_module.get_tool_result_for_observation(entry).status
+    assert level == "ERROR"
+    assert not any(v in message for v in (SECRET, LISTED_EMAIL, EMAIL)), message
+    assert "«secret»" in message and "«email»" in message
+
+
+def test_an_api_error_rows_status_message_is_masked(hook_module: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    masker = load(hook_module, monkeypatch, write_mask_file(tmp_path, entries()), emails=False)
+    monkeypatch.setattr(hook_module, "VALUE_MASKER", masker)
+    row = {"type": "assistant", "isApiErrorMessage": True, "message": {"role": "assistant", "content": [{"type": "text", "text": f"rejected {SECRET}"}]}}
+    level, message = hook_module.get_api_error_status(row)
+    assert level == "ERROR" and SECRET not in message, message
+
+
+def test_negative_control_with_masking_off_the_status_message_is_raw(hook_module: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(hook_module, "VALUE_MASKER", None)
+    entry = {"is_error": True, "content": f"failed with {SECRET}"}
+    assert SECRET in hook_module.get_tool_result_for_observation(entry).status[1]

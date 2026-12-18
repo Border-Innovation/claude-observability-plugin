@@ -184,6 +184,21 @@
       "masked": "iban «iban» end"
     },
     {
+      "why": "a national number that ends a sentence",
+      "text": "nif: 123456789. msisdn=912345678. contacto: 912 345 678.\nI_USERMSISDN=351912345678.",
+      "masked": "nif: «tax-id». msisdn=«phone». contacto: «phone».\nI_USERMSISDN=«phone»."
+    },
+    {
+      "why": "a full stop before a closing quote or at the very end",
+      "text": "\"phone: 912345678.\" and nif: 123456789.",
+      "masked": "\"phone: «phone».\" and nif: «tax-id»."
+    },
+    {
+      "why": "a decimal or a file name is a longer token",
+      "text": "nif: 123456789.5 phone: 912345678.pdf",
+      "masked": "nif: 123456789.5 phone: 912345678.pdf"
+    },
+    {
       "why": "a grouped digit run that is not 3-3-3 is not a national number",
       "text": "{\"msisdn\":\"91 234 56 78\"}",
       "masked": "{\"msisdn\":\"91 234 56 78\"}"

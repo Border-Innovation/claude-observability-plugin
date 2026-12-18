@@ -108,7 +108,8 @@ Set `CC_LANGFUSE_TC_HEADERS=false` to turn this off.
 ## Masking sensitive values
 
 The hook can replace listed values, email addresses and national identifiers
-before anything is uploaded. Masking runs in memory, twice: on each text before it is truncated
+in the text it uploads: inputs, outputs, metadata and error messages. Span
+names and images are not masked (see below). Masking runs in memory, twice: on each text before it is truncated
 (so a value cut at the truncation boundary never leaves in part), and on every
 final span attribute at export, through the SDK's `mask_otel_spans`.
 
@@ -130,12 +131,19 @@ final span attribute at export, through the SDK's `mask_otel_spans`.
   A country with no rules here stops uploads. Only `PT` has rules today.
   `tests/fixtures/personal-data-vectors.json` holds the reference answers
   this port must reproduce.
+- An error's status message is masked too, where it is built: the SDK also
+  sends it as the OpenTelemetry span status description, which no export
+  hook can change.
+- **Images are never masked.** A pasted or returned image is uploaded as it
+  is, so set `CC_LANGFUSE_CAPTURE_IMAGES=false` wherever masking matters; the
+  trace then keeps a text marker (`[image <type>]`) in its place.
 - A span that was changed carries `masking.applied: true`.
 - **Masking that is configured but cannot run uploads nothing.** If the file
   is missing, unreadable or malformed, the hook logs why and leaves the
   session's state untouched, so those turns are sent once the file is fixed.
   A backfill refuses with exit code 3.
-- Span names are not masked: the SDK cannot change them.
+- Span names are not masked: the SDK cannot change them. A subagent's span
+  name carries the description the model gave it.
 
 ## Backfilling a past session
 
