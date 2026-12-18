@@ -551,7 +551,9 @@ _IBAN_CANDIDATE = re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}(?
 # The printed form: groups of four split by one horizontal space. The match may run on into a following
 # word of four capitals, so `_grouped_iban_at` tries each group boundary, longest first.
 _IBAN_GROUPED_CANDIDATE = re.compile(rf"(?<![A-Za-z0-9])[A-Z]{{2}}[0-9]{{2}}(?:{_HWS}[A-Z0-9]{{4}}){{2,8}}(?:{_HWS}[A-Z0-9]{{1,3}})?(?![A-Za-z0-9])")
-_DIGITS_CANDIDATE = re.compile(rf"(?<![0-9.\-/A-Za-z_])(?:[0-9]{{9}}|[0-9]{{3}}{_HWS}[0-9]{{3}}{_HWS}[0-9]{{3}})(?![0-9.\-:A-Za-z_])")
+# A "." continues a national number only before a digit or letter (a decimal, a file name): a full stop ends a sentence.
+_NATIONAL_END = r"(?![0-9\-:A-Za-z_]|\.[0-9A-Za-z_])"
+_DIGITS_CANDIDATE = re.compile(rf"(?<![0-9.\-/A-Za-z_])(?:[0-9]{{9}}|[0-9]{{3}}{_HWS}[0-9]{{3}}{_HWS}[0-9]{{3}}){_NATIONAL_END}")
 
 
 def _grouped_iban_at(match: str) -> Optional[str]:
@@ -596,7 +598,7 @@ def national_spans(text: str, countries: List[str]) -> List[Tuple[int, int, str]
                     spans.append((m.start(), m.end(), PHONE_TOKEN))
                     break
         for p in presets:
-            glued = re.compile(rf"(?<![0-9.\-/A-Za-z_]){p.calling_code}([0-9]+)(?![0-9.\-:A-Za-z_])")
+            glued = re.compile(rf"(?<![0-9.\-/A-Za-z_]){p.calling_code}([0-9]+){_NATIONAL_END}")
             for m in glued.finditer(text):
                 if not p.phone_shape.fullmatch(m.group(1)):
                     continue
@@ -1203,7 +1205,12 @@ def truncate_text(s: str, max_chars: int = MAX_CHARS) -> Tuple[str, Dict[str, An
     return head, {"truncated": True, "orig_len": orig_len, "kept_len": len(head), "sha256": hashlib.sha256(s.encode("utf-8")).hexdigest()}
 
 def build_status_message(value: Any, fallback: str) -> str:
-    """Render content as an observation status message."""
+    """Render content as an observation status message, masked.
+
+    The SDK sends an ERROR observation's message twice: as an attribute, which
+    `mask_otel_spans` reaches, and as the OpenTelemetry span status description,
+    which no export hook can change. So it is masked here, where it is built.
+    """
     text = extract_text_from_content(value).strip()
     if not text and value:
         try:
@@ -1211,6 +1218,8 @@ def build_status_message(value: Any, fallback: str) -> str:
         except (TypeError, ValueError):
             text = str(value)
         text = text.strip()
+    if text and VALUE_MASKER is not None:
+        text = VALUE_MASKER.mask_text(text)
     return text or fallback
 
 def is_interrupted_turn_row(row: Dict[str, Any]) -> bool:
