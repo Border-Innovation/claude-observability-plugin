@@ -2610,7 +2610,13 @@ def _start_backdated(langfuse: Langfuse, *, name: str, as_type: str,
     langfuse._create_observation_from_otel_span. If a future SDK version
     renames or removes these, raise a clear error instead of letting an
     AttributeError get swallowed by the broad emit_turn handler.
+
+    The name is masked here, the one place every span is started: a span name
+    is not an attribute, so the export hook cannot change it, and a subagent's
+    name carries the description the model gave it.
     """
+    if VALUE_MASKER is not None:
+        name = VALUE_MASKER.mask_text(name)
     if not hasattr(langfuse, "_otel_tracer") or not hasattr(langfuse, "_create_observation_from_otel_span"):
         try:
             sdk_version = getattr(__import__("langfuse"), "__version__", "unknown")

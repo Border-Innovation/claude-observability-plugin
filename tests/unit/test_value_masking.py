@@ -206,3 +206,41 @@ def test_negative_control_with_masking_off_the_status_message_is_raw(hook_module
     monkeypatch.setattr(hook_module, "VALUE_MASKER", None)
     entry = {"is_error": True, "content": f"failed with {SECRET}"}
     assert SECRET in hook_module.get_tool_result_for_observation(entry).status[1]
+
+
+# ── the span name ────────────────────────────────────────────────────
+# A span name is not an attribute, so no export hook reaches it, and a subagent's name carries the
+# description the model gave it. So it is masked where every span is started.
+
+def start_named(hook_module: Any, fake_langfuse: Any, name: str, **kwargs: Any) -> Any:
+    return hook_module._start_backdated(fake_langfuse, name=name, as_type="span", start_time=None, **kwargs)
+
+
+def test_a_span_name_is_masked_as_root_child_and_under_a_forced_trace(hook_module: Any, fake_langfuse: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    masker = load(hook_module, monkeypatch, write_mask_file(tmp_path, entries()), emails=True)
+    monkeypatch.setattr(hook_module, "VALUE_MASKER", masker)
+    name = f"Subagent: log in as {EMAIL} with {SECRET}"
+    root = start_named(hook_module, fake_langfuse, name)
+    start_named(hook_module, fake_langfuse, name, parent_otel_span=root._otel_span)
+    start_named(hook_module, fake_langfuse, name, forced_trace_id="ab" * 16)
+    assert [o._otel_span.name for o in fake_langfuse.observations] == ["Subagent: log in as «email» with «secret»"] * 3
+
+
+def test_a_span_name_with_nothing_to_mask_is_unchanged(hook_module: Any, fake_langfuse: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    masker = load(hook_module, monkeypatch, write_mask_file(tmp_path, entries()), emails=True)
+    monkeypatch.setattr(hook_module, "VALUE_MASKER", masker)
+    for name in ("Subagent: review getOrder", "Tool: Bash", "Conversational Turn"):
+        assert start_named(hook_module, fake_langfuse, name)._otel_span.name == name
+
+
+def test_negative_control_with_masking_off_the_span_name_is_raw(hook_module: Any, fake_langfuse: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(hook_module, "VALUE_MASKER", None)
+    assert SECRET in start_named(hook_module, fake_langfuse, f"Subagent: use {SECRET}")._otel_span.name
+
+
+def test_every_span_is_started_through_the_masking_helper(hook_module: Any) -> None:
+    """A direct start_span elsewhere would send its name unmasked."""
+    source = Path(hook_module.__file__).read_text(encoding="utf-8")
+    helpers = source[source.index("def _start_root_otel_span("):source.index("# ---- Trace naming and tags ----")]
+    assert source.count(".start_span(") == helpers.count(".start_span(") == 3
+    assert source.count("_start_root_otel_span(") == 2  # its definition and _start_backdated's call
