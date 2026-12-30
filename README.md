@@ -108,8 +108,8 @@ Set `CC_LANGFUSE_TC_HEADERS=false` to turn this off.
 ## Masking sensitive values
 
 The hook can replace listed values, email addresses and national identifiers
-in the text it uploads: inputs, outputs, metadata and error messages. Span
-names and images are not masked (see below). Masking runs in memory, twice: on each text before it is truncated
+in the text it uploads: inputs, outputs, metadata, error messages and span
+names. Images are not masked (see below). Masking runs in memory, twice: on each text before it is truncated
 (so a value cut at the truncation boundary never leaves in part), and on every
 final span attribute at export, through the SDK's `mask_otel_spans`.
 
@@ -142,8 +142,8 @@ final span attribute at export, through the SDK's `mask_otel_spans`.
   is missing, unreadable or malformed, the hook logs why and leaves the
   session's state untouched, so those turns are sent once the file is fixed.
   A backfill refuses with exit code 3.
-- Span names are not masked: the SDK cannot change them. A subagent's span
-  name carries the description the model gave it.
+- Span names are masked when the span is started, because no export hook can
+  change them: a subagent's span name carries the description the model gave it.
 
 ## Backfilling a past session
 
